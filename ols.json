@@ -1,0 +1,6 @@
+{
+  "$schema": "https://raw.githubusercontent.com/DanielGavin/ols/master/misc/ols.schema.json",
+  "enable_checker": true,
+  "checker_args": "-vet -strict-style",
+  "collections": [{ "name": "tr", "path": "src" }]
+}
