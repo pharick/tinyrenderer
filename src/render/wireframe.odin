@@ -11,21 +11,24 @@ Inputs:
 - indices: Indices into `vertices`; every 3 consecutive ones form a triangle
 - color: The line color
 - viewport: The target rectangle in pixels: x, y of the bottom-left corner, then width and height
-- shaders: The vertex shader and its data; the fragment shader is not used
+- program: The shader program; only its vertex shader is used
+- uniforms: The values the vertex shader sees
 */
 draw_wireframe :: proc(
 	fb: framebuffer.Framebuffer,
 	vertices: []$V,
 	indices: []int,
-	color: [4]u8,
+	color: [4]f32,
 	viewport: [4]int,
-	shaders: Shaders_Interface(V, $D),
+	program: Shader_Program($U, V, $O),
+	uniforms: U,
 ) {
 	for face in 0 ..< len(indices) / 3 {
 		p: [3][2]int
 		for corner in 0 ..< 3 {
 			v := vertices[indices[face * 3 + corner]]
-			p[corner] = cast([2]int)to_window(shaders.vertex(shaders.data, v, corner), viewport).xy
+			clip, _ := program.vertex(uniforms, v)
+			p[corner] = cast([2]int)clip_to_viewport(clip, viewport).xy
 		}
 		draw_line(fb.color, p[0], p[1], color)
 		draw_line(fb.color, p[1], p[2], color)
@@ -42,7 +45,7 @@ Inputs:
 - b: The second endpoint in pixels
 - color: The line color
 */
-draw_line :: proc(fb: framebuffer.Buffer2D([4]u8), a, b: [2]int, color: [4]u8) {
+draw_line :: proc(fb: framebuffer.Buffer2D([4]u8), a, b: [2]int, color: [4]f32) {
 	a, b := a, b
 
 	// if line is steep, transpose it
@@ -60,12 +63,14 @@ draw_line :: proc(fb: framebuffer.Buffer2D([4]u8), a, b: [2]int, color: [4]u8) {
 	y := a.y
 	ierror := 0
 
+	color_u8 := color_to_unorm8(color)
+
 	for x := a.x; x <= b.x; x += 1 {
 		// if transposed, detranspose
 		if line_is_steep {
-			framebuffer.set_pixel(fb, {y, x}, color)
+			framebuffer.set_pixel(fb, {y, x}, color_u8)
 		} else {
-			framebuffer.set_pixel(fb, {x, y}, color)
+			framebuffer.set_pixel(fb, {x, y}, color_u8)
 		}
 
 		ierror += 2 * abs(b.y - a.y)
