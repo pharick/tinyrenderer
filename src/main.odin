@@ -157,8 +157,13 @@ main :: proc() {
 	}
 	defer mesh.delete_mesh(&model)
 
-	eye := linalg.normalize([3]f32{-1, 0, 2}) * 3
-	view_matrix := linalg.matrix4_look_at_f32(eye, {0, 0, 0}, {0, 1, 0})
+	// starts where the tutorial's camera is: eye {-1, 0, 2}, but 3 units away so the head fits
+	camera := Orbit_Camera {
+		target   = {0, 0, 0},
+		distance = 3,
+		yaw      = math.atan2(f32(-1), 2),
+		pitch    = 0,
+	}
 
 	projection_matrix := linalg.matrix4_perspective(
 		linalg.to_radians(f32(45)),
@@ -169,7 +174,6 @@ main :: proc() {
 
 	uniforms := Shader_Uniforms {
 		transform                = linalg.MATRIX4F32_IDENTITY,
-		view                     = view_matrix,
 		projection               = projection_matrix,
 		ambient_light_intensity  = 0.2,
 		diffuse_light_intensity  = 0.6,
@@ -186,6 +190,10 @@ main :: proc() {
 	for platform.poll_events(&window) {
 		framebuffer.clear_framebuffer(fb)
 
+		orbit_camera_update(&camera, window.mouse)
+		uniforms.view = orbit_camera_view(camera)
+
+		// the light stays fixed in the world, so bring it into view space again whenever the camera moves;
 		// a direction only rotates: use the 3x3 part of `view`, which has no translation
 		uniforms.light_dir_view = linalg.matrix3_from_matrix4(uniforms.view) * light_dir_world
 

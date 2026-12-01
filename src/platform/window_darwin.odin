@@ -9,14 +9,24 @@ import CA "vendor:darwin/QuartzCore"
 
 /*
 A macOS window that shows a CPU-side pixel buffer. Create with `open_window`.
+
+Fields:
+- mouse: The mouse state, updated by `poll_events`; read it, don't write it
+- (the others are AppKit and CoreGraphics objects owned by the window)
 */
 Window :: struct {
 	app:         ^NS.Application,
 	ns_window:   ^NS.Window,
+	view:        ^NS.View,
 	layer:       ^CA.Layer,
 	color_space: CG.ColorSpaceRef,
 	delegate:    ^NS.WindowDelegate,
+	mouse:       Mouse,
 }
+
+// Mouse wheels report scrolling in lines, trackpads in points; convert lines so both feel alike.
+@(private = "file")
+POINTS_PER_SCROLL_LINE :: 10
 
 // Set by the window delegate when the window closes. The delegate callback gets no user data,
 // so this is global, which means only one window per process is supported.
@@ -61,10 +71,12 @@ open_window :: proc(title: string, size: [2]int) -> (window: Window) {
 	window.ns_window->setTitle(ns_title)
 	ns_title->release()
 
-	view := window.ns_window->contentView()
-	view->setWantsLayer(true)
-	window.layer = view->layer()
+	window.view = window.ns_window->contentView()
+	window.view->setWantsLayer(true)
+	window.layer = window.view->layer()
 	window.layer->setMagnificationFilter(CA.FilterNearest) // crisp pixels on Retina, no blur
+
+	window.ns_window->setAcceptsMouseMovedEvents(true) // keep `mouse.position` current without a button held
 
 	window.color_space = CG.ColorSpaceCreateDeviceRGB()
 
@@ -90,7 +102,8 @@ close_window :: proc(window: ^Window) {
 }
 
 /*
-Handles all pending OS events (clicks, keys, the close button) without waiting for new ones.
+Handles all pending OS events (clicks, keys, the close button) without waiting for new ones,
+and updates `window.mouse`. Call it once per frame: the mouse deltas cover the time since the previous call.
 
 Inputs:
 - window: The window to handle events for
@@ -100,6 +113,10 @@ Returns:
 */
 poll_events :: proc(window: ^Window) -> bool {
 	NS.scoped_autoreleasepool()
+
+	window.mouse.delta = {}
+	window.mouse.scroll = {}
+
 	for {
 		event := window.app->nextEventMatchingMask(
 			NS.EventMaskAny,
@@ -108,9 +125,95 @@ poll_events :: proc(window: ^Window) -> bool {
 			true,
 		)
 		if event == nil do break
-		window.app->sendEvent(event)
+		handle_mouse_event(window, event)
+		window.app->sendEvent(event) // still let AppKit handle it: title bar drags, the close button, ...
 	}
+
+	// Drop buttons released while the window wasn't getting events, e.g. after switching apps mid-drag.
+	pressed := NS.Event.pressedMouseButtons() // the hardware state: bit 0 left, 1 right, 2 middle
+	held: bit_set[Mouse_Button]
+	if pressed & 1 != 0 do held += {.Left}
+	if pressed & 2 != 0 do held += {.Right}
+	if pressed & 4 != 0 do held += {.Middle}
+	window.mouse.buttons &= held
+
 	return !close_requested
+}
+
+/*
+Updates `window.mouse` from one event; ignores events that aren't from the mouse.
+
+Inputs:
+- window: The window whose mouse state to update
+- event: The event, before AppKit handles it
+*/
+@(private = "file")
+handle_mouse_event :: proc(window: ^Window, event: ^NS.Event) {
+	#partial switch event->type() {
+	case .LeftMouseDown, .RightMouseDown, .OtherMouseDown:
+		update_mouse_position(window, event)
+		bounds := window.view->bounds()
+		p := window.mouse.position
+		inside := p.x >= 0 && p.y >= 0 && f64(p.x) < bounds.size.width && f64(p.y) < bounds.size.height
+		if !inside do return // e.g. a click on the title bar, which AppKit uses to move the window
+		if button, ok := mouse_button(event); ok {
+			window.mouse.buttons += {button}
+		}
+
+	case .LeftMouseUp, .RightMouseUp, .OtherMouseUp:
+		update_mouse_position(window, event)
+		if button, ok := mouse_button(event); ok {
+			window.mouse.buttons -= {button}
+		}
+
+	case .MouseMoved, .LeftMouseDragged, .RightMouseDragged, .OtherMouseDragged:
+		update_mouse_position(window, event)
+		// AppKit's deltaY is positive downwards; flip it to match `position`, where y points up
+		window.mouse.delta += {f32(event->deltaX()), -f32(event->deltaY())}
+
+	case .ScrollWheel:
+		scroll := [2]f32{f32(event->scrollingDeltaX()), f32(event->scrollingDeltaY())}
+		if !event->hasPreciseScrollingDeltas() {
+			scroll *= POINTS_PER_SCROLL_LINE // a mouse wheel: lines, not points
+		}
+		window.mouse.scroll += scroll
+	}
+}
+
+/*
+Sets `window.mouse.position` from where a mouse event happened.
+
+Inputs:
+- window: The window whose mouse state to update
+- event: A mouse event
+*/
+@(private = "file")
+update_mouse_position :: proc(window: ^Window, event: ^NS.Event) {
+	p := window.view->convertPoint_fromView(event->locationInWindow(), nil) // window to drawing-area coordinates
+	window.mouse.position = {f32(p.x), f32(p.y)}
+}
+
+/*
+Tells which button a mouse-down or mouse-up event is for.
+
+Inputs:
+- event: A mouse-down or mouse-up event
+
+Returns:
+- button: The button
+- ok: `false` for buttons beyond the middle one (side buttons), which are ignored
+*/
+@(private = "file")
+mouse_button :: proc(event: ^NS.Event) -> (button: Mouse_Button, ok: bool) {
+	switch event->buttonNumber() {
+	case 0:
+		return .Left, true
+	case 1:
+		return .Right, true
+	case 2:
+		return .Middle, true
+	}
+	return {}, false
 }
 
 /*
