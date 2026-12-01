@@ -1,37 +1,30 @@
 package render
 
-import "core:math/linalg"
-
 /*
-Vertex shader: transforms a model-space position to clip space, like `gl_Position`.
+The programmable stages of the pipeline, like the tutorial's `IShader`: two procedures and the data they share.
 
-Applies `projection * view * transform`, read right to left: model to world, world to view, view to clip.
+`D` is the shader's own data, so each shader can have any parameters it needs:
+- uniforms: values that are the same for the whole draw (matrices, a light direction, textures), set before drawing
+- varyings: values that `vertex` stores for each corner of the current triangle and `fragment` interpolates with the barycentric coordinates
 
-Inputs:
-- position: The vertex position in model space
-- transform: Model space to world space
-- view: World space to view space (camera at the origin, looking down -z)
-- projection: View space to clip space
+`V` is the vertex type, whatever the vertex buffer holds (e.g. `mesh.Vertex`). The pipeline never looks inside it, only passes it to `vertex`.
 
-Returns:
-- clip: The position in homogeneous clip space
+Fields:
+- data: The shader's data, passed to both procedures
+- vertex: Called with the vertex of corners 0, 1, 2 of each triangle in turn; returns the corner's position in clip space
+- fragment: Called for each pixel of the triangle that passes the depth test; returns its color, or `discard = true` to leave the pixel unchanged
 */
-vertex_shader :: proc(
-	position: [3]f32,
-	transform, view, projection: linalg.Matrix4f32,
-) -> (
-	clip: [4]f32,
-) {
-	world_pos := transform * [4]f32{position.x, position.y, position.z, 1}
-	view_pos := view * world_pos // camera at the origin, looking down -z
-	return projection * view_pos
+Shaders_Interface :: struct($V, $D: typeid) {
+	data:     ^D,
+	vertex:   proc(data: ^D, v: V, corner: int) -> (clip: [4]f32),
+	fragment: proc(data: ^D, bar: [3]f32) -> (color: [4]u8, discard: bool),
 }
 
 /*
 Applies the perspective divide and the viewport transform, like `glViewport`.
 
 Inputs:
-- clip: The position in clip space, from `vertex_shader`
+- clip: The position in clip space, from the vertex shader
 - viewport: The target rectangle in pixels: x, y of the bottom-left corner, then width and height
 
 Returns:

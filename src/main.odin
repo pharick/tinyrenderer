@@ -1,5 +1,6 @@
 package main
 
+import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:math"
@@ -19,6 +20,46 @@ BLUE :: [4]u8{64, 128, 255, 255}
 YELLOW :: [4]u8{255, 200, 0, 255}
 
 FRAMEBUFFER_SIZE: [2]int : {800, 800}
+
+/*
+Shader data for triangles filled with one random color each.
+
+Fields:
+- transform: Uniform: model space to world space
+- view: Uniform: world space to view space
+- projection: Uniform: view space to clip space
+- gen: Picks the colors; reseed it every frame to get the same colors
+- color: The current triangle's color, picked by `vertex_shader`
+*/
+Shader_Data :: struct {
+	transform, view, projection: linalg.Matrix4f32,
+	gen:                         runtime.Random_Generator,
+	color:                       [4]u8,
+}
+
+/*
+Transforms a vertex to clip space, and picks a new color at the first corner of each triangle.
+*/
+vertex_shader :: proc(data: ^Shader_Data, v: mesh.Vertex, corner: int) -> (clip: [4]f32) {
+	if corner == 0 {
+		data.color = {
+			u8(rand.int_max(256, data.gen)),
+			u8(rand.int_max(256, data.gen)),
+			u8(rand.int_max(256, data.gen)),
+			255,
+		}
+	}
+	world_pos := data.transform * [4]f32{v.position.x, v.position.y, v.position.z, 1}
+	view_pos := data.view * world_pos // camera at the origin, looking down -z
+	return data.projection * view_pos
+}
+
+/*
+Fills the whole triangle with its color.
+*/
+fragment_shader :: proc(data: ^Shader_Data, bar: [3]f32) -> (color: [4]u8, discard: bool) {
+	return data.color, false
+}
 
 /*
 Loads the model and renders it in a window every frame until the window is closed,
@@ -43,6 +84,7 @@ main :: proc() {
 	defer framebuffer.delete_framebuffer(fb)
 
 	fb_size := framebuffer.framebuffer_size(fb)
+	viewport := [4]int{0, 0, fb_size.x, fb_size.y}
 
 	window := platform.open_window("tinyrenderer", fb_size)
 	defer platform.close_window(&window)
@@ -55,27 +97,28 @@ main :: proc() {
 	}
 	defer mesh.delete_mesh(&model)
 
-	state := rand.create(42)
-	gen := rand.default_random_generator(&state)
-
-	viewport := [4]int{fb_size.x / 16, fb_size.y / 16, fb_size.x * 7 / 8, fb_size.y * 7 / 8}
-
-	transform := linalg.MATRIX4F32_IDENTITY
-
-	view := linalg.matrix4_look_at_f32({0, 0, 2.5}, {0, 0, 0}, {0, 1, 0})
-
-	projection := linalg.matrix4_perspective(
-		linalg.to_radians(f32(45)),
-		f32(viewport.z) / f32(viewport.w),
-		0.1,
-		100.0,
-	)
+	random_state := rand.create(42)
+	shader_data := Shader_Data {
+		transform  = linalg.MATRIX4F32_IDENTITY,
+		view       = linalg.matrix4_look_at_f32({0, 0, 2.5}, {0, 0, 0}, {0, 1, 0}),
+		projection = linalg.matrix4_perspective(
+			linalg.to_radians(f32(45)),
+			f32(fb_size.x) / f32(fb_size.y),
+			0.1,
+			100.0,
+		),
+		gen        = rand.default_random_generator(&random_state),
+	}
+	shaders := render.Shaders_Interface(mesh.Vertex, Shader_Data) {
+		data     = &shader_data,
+		vertex   = vertex_shader,
+		fragment = fragment_shader,
+	}
 
 	for platform.poll_events(&window) {
-		rand.reset(42, gen)
+		rand.reset(42, shader_data.gen)
 		framebuffer.clear_framebuffer(fb)
-		framebuffer.fill_buffer(fb.color, {0, 0, 0, 255})
-		render.draw_mesh(fb, model, transform, view, projection, viewport, gen)
+		render.draw_triangles(fb, model.vertices[:], model.indices[:], viewport, shaders)
 		platform.present(&window, fb.color.data, fb_size)
 	}
 
@@ -96,7 +139,7 @@ main :: proc() {
 }
 
 /*
-Converts a depth buffer to a grey image, stretching the covered depth range to the full 0..255.
+Converts a depth buffer to a grey image, stretching the covered depth range to greys 32..255 (0 is left for the background).
 
 *Allocates Using Provided Allocator*
 
