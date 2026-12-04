@@ -146,6 +146,45 @@ save_to_file :: proc(buffer: Buffer2D([4]u8), filename: string) -> tga.Error {
 }
 
 /*
+Loads a TGA file as a color buffer. 24-bit and grayscale files get an opaque alpha channel.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- filename: The path of the TGA file
+- allocator: (default: context.allocator)
+- loc: The caller location for debugging purposes (default: #caller_location)
+
+Returns:
+- buffer: The pixels with y = 0 at the bottom, like `get_pixel`, to be freed with `delete_buffer`
+- err: An image error if the file can't be read or decoded
+*/
+load_from_tga :: proc(
+	filename: string,
+	allocator := context.allocator,
+	loc := #caller_location,
+) -> (
+	buffer: Buffer2D([4]u8),
+	err: image.Error,
+) {
+	// decoded with the caller's allocator, so it is really freed below (the temp allocator can't free
+	// single allocations) and visible to leak tracking
+	img := tga.load_from_file(filename, {.alpha_add_if_missing}, allocator) or_return
+	defer image.destroy(img, allocator)
+	if img.depth != 8 {
+		return {}, .Invalid_Image_Depth
+	}
+	assert(img.channels == 4 && len(img.pixels) == img.width * img.height * 4)
+	data := slice.clone(img.pixels[:], allocator, loc) or_return
+	return {
+			size = {img.width, img.height},
+			data = slice.reinterpret([][4]u8, data),
+			allocator = allocator,
+		},
+		nil
+}
+
+/*
 Makes a new buffer of the same size by applying `f` to every value, e.g. depths to colors.
 
 *Allocates Using Provided Allocator*

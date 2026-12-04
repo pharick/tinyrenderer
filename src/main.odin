@@ -10,30 +10,45 @@ import "tr:framebuffer"
 import "tr:mesh"
 import "tr:platform"
 import "tr:render"
+import "tr:texture"
 
 FRAMEBUFFER_SIZE: [2]int : {800, 800}
+MODEL_PATH :: "assets/diablo3_pose.obj"
+NORMAL_MAP_TEXTURE_PATH :: "assets/diablo3_pose_nm.tga"
+DIFFUSE_MAP_TEXTURE_PATH :: "assets/diablo3_pose_diffuse.tga"
+SPECULAR_MAP_TEXTURE_PATH :: "assets/diablo3_pose_spec.tga"
+GLOW_MAP_TEXTURE_PATH :: "assets/diablo3_pose_glow.tga"
 
 /*
-Uniforms for Phong lighting (ambient + diffuse + specular), with vertex normals interpolated across each triangle.
+Uniforms for textured Phong lighting (ambient + diffuse + specular) plus glow.
+All maps are sampled at the varying `uv`.
 
 Fields:
 - transform: Model space to world space
 - view: World space to view space (camera at the origin, looking down -z)
 - projection: View space to clip space
-- normal_model_to_view: Model space to view space for normals: the inverse transpose of the 3x3 part of `view * transform`; recompute it when either changes
+- normal_model_to_view: Model space to view space for normals, here the normal map's: the inverse transpose of the 3x3 part of `view * transform`; recompute it when either changes
+- normal_map_texture: Model-space normals encoded as colors (each component mapped from -1..1 to 0..1)
+- diffuse_map_texture: The surface color (albedo), multiplied into ambient and diffuse light
+- specular_map_texture: How shiny each point is, in the red channel; scales the highlight by `0.5 + 2 * value`
+- glow_map_texture: Light the surface emits itself (eyes, the gem), black elsewhere; added after lighting, so it shows even in shadow
 - ambient_light_intensity: Brightness every pixel gets, 0..1
 - diffuse_light_intensity: Extra brightness for surfaces turned toward the light, 0..1
-- specular_light_intensity: Brightness of the highlight where the light reflects toward the viewer, 0..1
 - material_shininess: The specular exponent: larger values give a smaller, sharper highlight
+- glow_intensity: Multiplies the glow map; the result saturates to white above 1
 - light_dir_view: Unit direction toward the light, in view space; recompute it when `view` changes
 */
 Shader_Uniforms :: struct {
 	transform, view, projection: linalg.Matrix4f32,
 	normal_model_to_view:        linalg.Matrix3f32,
+	normal_map_texture:          texture.Texture,
+	diffuse_map_texture:         texture.Texture,
+	specular_map_texture:        texture.Texture,
+	glow_map_texture:            texture.Texture,
 	ambient_light_intensity:     f32,
 	diffuse_light_intensity:     f32,
-	specular_light_intensity:    f32,
 	material_shininess:          f32,
+	glow_intensity:              f32,
 	light_dir_view:              [3]f32,
 }
 
@@ -41,16 +56,16 @@ Shader_Uniforms :: struct {
 Varyings: what `vertex_shader` outputs per vertex and `fragment_shader` receives, interpolated for each pixel.
 
 Fields:
-- normal: The surface normal in view space; not unit length after interpolation
 - view_pos: The surface position in view space, for the direction to the viewer
+- uv: The texture coordinate, for sampling the maps
 */
 Vertex_Shader_Output :: struct {
-	normal:   [3]f32,
 	view_pos: [3]f32,
+	uv:       [2]f32,
 }
 
 /*
-Transforms a vertex to clip space, and its normal and position to view space.
+Transforms a vertex to clip space, and passes its view-space position and texture coordinate to `fragment_shader`.
 
 Inputs:
 - uniforms: The matrices
@@ -71,17 +86,22 @@ vertex_shader :: proc(
 	view_pos := uniforms.view * world_pos // camera at the origin, looking down -z
 
 	clip = uniforms.projection * view_pos
-	out.normal = uniforms.normal_model_to_view * v.normal // to view space, like the light
 	out.view_pos = view_pos.xyz
+	out.uv = v.uv
 	return
 }
 
 /*
-Lights a pixel with the Phong model: ambient + diffuse + specular, using its interpolated normal,
-so shading varies smoothly across triangles. Surfaces turned away from the light get no highlight.
+Lights a pixel with textured Phong lighting plus glow: `(ambient + diffuse) * albedo + specular + glow`.
+
+- normal: from the normal map, so the lighting shows detail finer than the mesh's triangles
+- albedo: from the diffuse map; it colors only ambient and diffuse light
+- specular: strength from the specular map; the highlight keeps the light's color (white), as on non-metals.
+  Surfaces turned away from the light get none
+- glow: from the glow map, added unlit, so it shows even in shadow
 
 Inputs:
-- uniforms: The light, its intensities and the material shininess
+- uniforms: The light, its intensities, the material and the four maps
 - input: The varyings, interpolated for this pixel
 
 Returns:
@@ -95,9 +115,8 @@ fragment_shader :: proc(
 	color: [4]f32,
 	discard: bool,
 ) {
-	COLOR :: [3]f32{1, 1, 1}
-
-	normal := linalg.normalize(input.normal)
+	encoded_normal_data := texture.sample(uniforms.normal_map_texture, input.uv).xyz
+	normal := linalg.normalize(uniforms.normal_model_to_view * (encoded_normal_data * 2 - 1))
 
 	cos_angle_of_light_incidence := linalg.dot(normal, uniforms.light_dir_view)
 
@@ -114,9 +133,13 @@ fragment_shader :: proc(
 			uniforms.material_shininess,
 		)
 	}
-	specular := uniforms.specular_light_intensity * phong_term
+	specular_light_intensity := 0.5 + 2 * texture.sample(uniforms.specular_map_texture, input.uv).r
+	specular := specular_light_intensity * phong_term
 
-	final_color := (ambient + diffuse + specular) * COLOR
+	glow := texture.sample(uniforms.glow_map_texture, input.uv).rgb * uniforms.glow_intensity
+
+	base_color := texture.sample(uniforms.diffuse_map_texture, input.uv).xyz
+	final_color := (ambient + diffuse) * base_color + specular + glow
 
 	return {final_color.x, final_color.y, final_color.z, 1}, false
 }
@@ -149,15 +172,48 @@ main :: proc() {
 	window := platform.open_window("tinyrenderer", fb_size)
 	defer platform.close_window(&window)
 
-	model_path :: "assets/african_head.obj"
-	model, err := mesh.load_from_obj(model_path)
-	if err != nil {
-		log_load_error(model_path, err)
+	model, model_load_err := mesh.load_from_obj(MODEL_PATH)
+	if model_load_err != nil {
+		log_model_load_error(MODEL_PATH, model_load_err)
 		return
 	}
 	defer mesh.delete_mesh(&model)
 
-	// starts where the tutorial's camera is: eye {-1, 0, 2}, but 3 units away so the head fits
+	normal_map_texture, normal_map_texture_load_err := texture.load_from_tga(
+		NORMAL_MAP_TEXTURE_PATH,
+	)
+	if normal_map_texture_load_err != nil {
+		log.errorf("%s: %v", NORMAL_MAP_TEXTURE_PATH, normal_map_texture_load_err)
+		return
+	}
+	defer texture.delete_texture(normal_map_texture)
+
+	diffuse_map_texture, diffuse_map_texture_load_err := texture.load_from_tga(
+		DIFFUSE_MAP_TEXTURE_PATH,
+	)
+	if diffuse_map_texture_load_err != nil {
+		log.errorf("%s: %v", DIFFUSE_MAP_TEXTURE_PATH, diffuse_map_texture_load_err)
+		return
+	}
+	defer texture.delete_texture(diffuse_map_texture)
+
+	specular_map_texture, specular_map_texture_load_err := texture.load_from_tga(
+		SPECULAR_MAP_TEXTURE_PATH,
+	)
+	if specular_map_texture_load_err != nil {
+		log.errorf("%s: %v", SPECULAR_MAP_TEXTURE_PATH, specular_map_texture_load_err)
+		return
+	}
+	defer texture.delete_texture(specular_map_texture)
+
+	glow_map_texture, glow_map_texture_load_err := texture.load_from_tga(GLOW_MAP_TEXTURE_PATH)
+	if glow_map_texture_load_err != nil {
+		log.errorf("%s: %v", GLOW_MAP_TEXTURE_PATH, glow_map_texture_load_err)
+		return
+	}
+	defer texture.delete_texture(glow_map_texture)
+
+	// starts where the tutorial's camera is: eye {-1, 0, 2}, but 3 units away so the model fits
 	camera := Orbit_Camera {
 		target   = {0, 0, 0},
 		distance = 3,
@@ -173,12 +229,16 @@ main :: proc() {
 	)
 
 	uniforms := Shader_Uniforms {
-		transform                = linalg.MATRIX4F32_IDENTITY,
-		projection               = projection_matrix,
-		ambient_light_intensity  = 0.2,
-		diffuse_light_intensity  = 0.6,
-		specular_light_intensity = 0.5,
-		material_shininess       = 16,
+		transform               = linalg.MATRIX4F32_IDENTITY,
+		projection              = projection_matrix,
+		normal_map_texture      = normal_map_texture,
+		diffuse_map_texture     = diffuse_map_texture,
+		specular_map_texture    = specular_map_texture,
+		glow_map_texture        = glow_map_texture,
+		ambient_light_intensity = 0.2,
+		diffuse_light_intensity = 0.6,
+		material_shininess      = 32,
+		glow_intensity          = 2,
 	}
 	program := render.Shader_Program(Shader_Uniforms, mesh.Vertex, Vertex_Shader_Output) {
 		vertex   = vertex_shader,
@@ -281,7 +341,7 @@ Inputs:
 - err: The error returned by `mesh.load_from_obj`
 - loc: The caller location reported in the log (default: #caller_location)
 */
-log_load_error :: proc(path: string, err: mesh.Load_Error, loc := #caller_location) {
+log_model_load_error :: proc(path: string, err: mesh.Load_Error, loc := #caller_location) {
 	switch e in err {
 	case Maybe(mesh.Parse_Error):
 		pe := e.?
