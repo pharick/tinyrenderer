@@ -13,6 +13,7 @@ import "tr:render"
 import "tr:texture"
 
 FRAMEBUFFER_SIZE: [2]int : {800, 800}
+SHADOW_MAP_SIZE: [2]int : {1024, 1024}
 MODEL_PATH :: "assets/diablo3_pose.obj"
 NORMAL_MAP_TEXTURE_PATH :: "assets/diablo3_pose_nm_tangent.tga"
 DIFFUSE_MAP_TEXTURE_PATH :: "assets/diablo3_pose_diffuse.tga"
@@ -163,8 +164,8 @@ fragment_shader :: proc(
 }
 
 /*
-Loads the model and renders it in a window every frame until the window is closed,
-then saves the last frame's color and depth buffers as TGA files.
+Loads the model, renders its shadow map once, then renders it in a window every frame until the window is closed.
+Then saves the last frame's color and depth buffers and the shadow map as TGA files.
 */
 main :: proc() {
 	// Debug builds only. Set up first so its defer runs last, after everything else is freed.
@@ -246,6 +247,8 @@ main :: proc() {
 		100.0,
 	)
 
+	light_dir_world := linalg.normalize([3]f32{1, 1, 1})
+
 	uniforms := Shader_Uniforms {
 		transform               = linalg.MATRIX4F32_IDENTITY,
 		projection              = projection_matrix,
@@ -263,7 +266,12 @@ main :: proc() {
 		fragment = fragment_shader,
 	}
 
-	light_dir_world := linalg.normalize([3]f32{1, 1, 1})
+	shadow_fb := framebuffer.make_framebuffer(SHADOW_MAP_SIZE)
+	defer framebuffer.delete_framebuffer(shadow_fb)
+
+	// the light and the model never move, so the shadow map is rendered once
+	world_to_light_clip := compute_world_to_light_clip(light_dir_world)
+	render_shadow_map(shadow_fb, model, uniforms.transform, world_to_light_clip)
 
 	for platform.poll_events(&window) {
 		framebuffer.clear_framebuffer(fb)
@@ -297,6 +305,15 @@ main :: proc() {
 		fmt.eprintfln("Failed to save TGA: %v", err)
 	} else {
 		fmt.println("Saved zbuff.tga")
+	}
+
+	shadow_img := depth_to_image(shadow_fb.depth)
+	defer framebuffer.delete_buffer(shadow_img)
+
+	if err := framebuffer.save_to_file(shadow_img, "shadow.tga"); err != nil {
+		fmt.eprintfln("Failed to save TGA: %v", err)
+	} else {
+		fmt.println("Saved shadow.tga")
 	}
 }
 
