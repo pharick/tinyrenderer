@@ -14,7 +14,7 @@ import "tr:texture"
 
 FRAMEBUFFER_SIZE: [2]int : {800, 800}
 MODEL_PATH :: "assets/diablo3_pose.obj"
-NORMAL_MAP_TEXTURE_PATH :: "assets/diablo3_pose_nm.tga"
+NORMAL_MAP_TEXTURE_PATH :: "assets/diablo3_pose_nm_tangent.tga"
 DIFFUSE_MAP_TEXTURE_PATH :: "assets/diablo3_pose_diffuse.tga"
 SPECULAR_MAP_TEXTURE_PATH :: "assets/diablo3_pose_spec.tga"
 GLOW_MAP_TEXTURE_PATH :: "assets/diablo3_pose_glow.tga"
@@ -27,8 +27,9 @@ Fields:
 - transform: Model space to world space
 - view: World space to view space (camera at the origin, looking down -z)
 - projection: View space to clip space
-- normal_model_to_view: Model space to view space for normals, here the normal map's: the inverse transpose of the 3x3 part of `view * transform`; recompute it when either changes
-- normal_map_texture: Model-space normals encoded as colors (each component mapped from -1..1 to 0..1)
+- normal_model_to_view: Model space to view space for normals: the inverse transpose of the 3x3 part of `view * transform`; recompute it when either changes
+- tangent_model_to_view: Model space to view space for tangents, which lie along the surface like differences of positions: the 3x3 part of `view * transform` itself; recompute it together with `normal_model_to_view`
+- normal_map_texture: Tangent-space normals encoded as colors (each component mapped from -1..1 to 0..1): x along the tangent (where u grows), y along the bitangent (where v grows), z along the surface normal
 - diffuse_map_texture: The surface color (albedo), multiplied into ambient and diffuse light
 - specular_map_texture: How shiny each point is, in the red channel; scales the highlight by `0.5 + 2 * value`
 - glow_map_texture: Light the surface emits itself (eyes, the gem), black elsewhere; added after lighting, so it shows even in shadow
@@ -41,6 +42,7 @@ Fields:
 Shader_Uniforms :: struct {
 	transform, view, projection: linalg.Matrix4f32,
 	normal_model_to_view:        linalg.Matrix3f32,
+	tangent_model_to_view:       linalg.Matrix3f32,
 	normal_map_texture:          texture.Texture,
 	diffuse_map_texture:         texture.Texture,
 	specular_map_texture:        texture.Texture,
@@ -58,14 +60,21 @@ Varyings: what `vertex_shader` outputs per vertex and `fragment_shader` receives
 Fields:
 - view_pos: The surface position in view space, for the direction to the viewer
 - uv: The texture coordinate, for sampling the maps
+- normal: The surface normal in view space; with `tangent` and `handedness`, the frame the normal map is read in
+- tangent: The direction in which u grows, in view space
+- handedness: 1, or -1 where the UVs are mirrored: the bitangent is `cross(normal, tangent) * handedness`
 */
 Vertex_Shader_Output :: struct {
-	view_pos: [3]f32,
-	uv:       [2]f32,
+	view_pos:   [3]f32,
+	uv:         [2]f32,
+	normal:     [3]f32,
+	tangent:    [3]f32,
+	handedness: f32,
 }
 
 /*
-Transforms a vertex to clip space, and passes its view-space position and texture coordinate to `fragment_shader`.
+Transforms a vertex to clip space, and passes its view-space position, texture coordinate
+and tangent frame (normal, tangent, handedness) to `fragment_shader`.
 
 Inputs:
 - uniforms: The matrices
@@ -86,15 +95,21 @@ vertex_shader :: proc(
 	view_pos := uniforms.view * world_pos // camera at the origin, looking down -z
 
 	clip = uniforms.projection * view_pos
+
 	out.view_pos = view_pos.xyz
 	out.uv = v.uv
+	out.normal = uniforms.normal_model_to_view * v.normal
+	out.tangent = uniforms.tangent_model_to_view * v.tangent.xyz
+	out.handedness = v.tangent.w
+
 	return
 }
 
 /*
 Lights a pixel with textured Phong lighting plus glow: `(ambient + diffuse) * albedo + specular + glow`.
 
-- normal: from the normal map, so the lighting shows detail finer than the mesh's triangles
+- normal: from the tangent-space normal map, turned into view space with the interpolated tangent frame,
+  so the lighting shows detail finer than the mesh's triangles
 - albedo: from the diffuse map; it colors only ambient and diffuse light
 - specular: strength from the specular map; the highlight keeps the light's color (white), as on non-metals.
   Surfaces turned away from the light get none
@@ -115,8 +130,11 @@ fragment_shader :: proc(
 	color: [4]f32,
 	discard: bool,
 ) {
-	encoded_normal_data := texture.sample(uniforms.normal_map_texture, input.uv).xyz
-	normal := linalg.normalize(uniforms.normal_model_to_view * (encoded_normal_data * 2 - 1))
+	n := linalg.normalize(input.normal)
+	t := linalg.normalize(input.tangent - n * linalg.dot(n, input.tangent)) // re-orthogonalize after interpolation
+	b := linalg.cross(n, t) * input.handedness
+	tn := texture.sample(uniforms.normal_map_texture, input.uv).xyz * 2 - 1 // tangent-space normal
+	normal := linalg.normalize(t * tn.x + b * tn.y + n * tn.z)
 
 	cos_angle_of_light_incidence := linalg.dot(normal, uniforms.light_dir_view)
 
@@ -259,6 +277,7 @@ main :: proc() {
 
 		model_view := linalg.matrix3_from_matrix4(uniforms.view * uniforms.transform)
 		uniforms.normal_model_to_view = linalg.inverse_transpose(model_view)
+		uniforms.tangent_model_to_view = model_view
 
 		render.draw_triangles(fb, model.vertices[:], model.indices[:], viewport, program, uniforms)
 

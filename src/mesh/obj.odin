@@ -54,7 +54,7 @@ Parse_Temp_Data :: struct {
 }
 
 /*
-Loads a mesh from a Wavefront OBJ file.
+Loads a mesh from a Wavefront OBJ file, and computes its tangents with `compute_tangents`.
 
 *Allocates Using Provided Allocator*
 
@@ -80,7 +80,9 @@ load_from_obj :: proc(
 	load_arena_allocator := vmem.arena_allocator(&load_arena)
 
 	data := os.read_entire_file(path, load_arena_allocator) or_return
-	return parse_obj(string(data), allocator, loc, load_arena_allocator)
+	mesh = parse_obj(string(data), allocator, loc, load_arena_allocator) or_return
+	compute_tangents(&mesh, load_arena_allocator, loc)
+	return
 }
 
 /*
