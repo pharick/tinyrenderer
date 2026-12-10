@@ -37,7 +37,35 @@ load_from_tga :: proc(
 }
 
 /*
-Frees a texture loaded with `load_from_tga`.
+Makes a 1x1 texture: `sample` returns its one color everywhere. Gives a mesh without its own maps a constant
+material, e.g. a flat normal map or a black glow map, so it can use the same shaders as textured meshes.
+
+*Allocates Using Provided Allocator*
+
+Inputs:
+- color: The color of the single texel
+- allocator: (default: context.allocator)
+- loc: The caller location for debugging purposes (default: #caller_location)
+
+Returns:
+- texture: The texture, to be freed with `delete_texture`
+- err: An optional allocator error
+*/
+make_solid_texture :: proc(
+	color: [4]u8,
+	allocator := context.allocator,
+	loc := #caller_location,
+) -> (
+	texture: Texture,
+	err: runtime.Allocator_Error,
+) #optional_allocator_error {
+	texture = framebuffer.make_buffer([4]u8, {1, 1}, allocator, loc) or_return
+	framebuffer.fill_buffer(texture, color)
+	return
+}
+
+/*
+Frees a texture made with `load_from_tga` or `make_solid_texture`.
 
 Inputs:
 - texture: The texture to free

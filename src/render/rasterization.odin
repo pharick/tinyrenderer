@@ -13,8 +13,8 @@ Depth is interpolated linearly on screen; varyings are interpolated perspective-
 
 Inputs:
 - fb: The framebuffer to draw into
-- clip: The triangle corners in clip space, from the vertex shader; counter-clockwise on screen for front faces
-- out: The varyings of the three corners, from the vertex shader
+- clip: The triangle corners in clip space, all in front of the near plane (`clip_triangle_to_near_plane`); counter-clockwise on screen for front faces
+- out: The varyings of the three corners
 - viewport: The target rectangle in pixels: x, y of the bottom-left corner, then width and height
 - program: The shader program; only its fragment shader is used here
 - uniforms: The values the fragment shader sees

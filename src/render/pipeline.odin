@@ -46,6 +46,31 @@ interpolate :: proc(v: [3]$O, bar: [3]f32) -> O {
 }
 
 /*
+Blends the varyings of two vertices, for a point on the edge between them.
+
+Like `interpolate`, treats the varyings struct as an array of `f32`s.
+
+Inputs:
+- a: The varyings at t = 0
+- b: The varyings at t = 1
+- t: How far along the edge, 0..1
+
+Returns:
+- The blended varyings
+*/
+lerp_varyings :: proc(a, b: $O, t: f32) -> O {
+	#assert(size_of(O) % size_of(f32) == 0, "varyings must contain only f32s")
+	N :: size_of(O) / size_of(f32)
+	when N == 0 {
+		return {} // no varyings; [0]f32 arithmetic crashes the compiler
+	} else {
+		fa := transmute([N]f32)a
+		fb := transmute([N]f32)b
+		return transmute(O)(fa + (fb - fa) * t)
+	}
+}
+
+/*
 Applies the perspective divide and the viewport transform, like `glViewport`.
 
 Inputs:

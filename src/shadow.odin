@@ -80,6 +80,36 @@ render_shadow_map :: proc(
 }
 
 /*
+Looks a point up in the shadow map, to tell whether the light reaches it.
+
+The point is in shadow if the shadow map holds a surface closer to the light at the same spot.
+Points outside the shadow map's box are lit: nothing there was rendered into it.
+
+Inputs:
+- shadow_map: The depth buffer `render_shadow_map` rendered into
+- light_clip_pos: The point in the light's clip space: `world_to_light_clip * world_pos`
+
+Returns:
+- 1 if the light reaches the point, 0 if it is in shadow
+*/
+light_visibility :: proc(
+	shadow_map: framebuffer.Buffer2D(f32),
+	light_clip_pos: [4]f32,
+	bias: f32 = 0.005,
+) -> f32 {
+	// what the rasterizer did to the shadow map's vertices: perspective divide, then viewport
+	ndc := light_clip_pos.xyz / light_clip_pos.w // w is 1 for an orthographic light, but this keeps it general
+	window_xy := (ndc.xy + 1) / 2 * cast([2]f32)shadow_map.size
+	texel := cast([2]int)linalg.floor(window_xy) // the texel whose area contains the point
+
+	if texel.x < 0 || texel.x >= shadow_map.size.x || texel.y < 0 || texel.y >= shadow_map.size.y {
+		return 1
+	}
+	closest_to_light := framebuffer.get_pixel(shadow_map, texel)
+	return f32(ndc.z) - bias > closest_to_light ? 0 : 1 // farther from the light than what the light sees: blocked
+}
+
+/*
 Uniforms for the shadow pass.
 
 Fields:
