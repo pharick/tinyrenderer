@@ -280,10 +280,12 @@ main :: proc() {
 	shadow_fb := framebuffer.make_framebuffer(SHADOW_MAP_SIZE)
 	defer framebuffer.delete_framebuffer(shadow_fb)
 
-	// the light and the model never move, so the shadow map is rendered once.
-	// Only the model casts shadows: there is nothing under the plane for it to shade
-	world_to_light_clip := compute_world_to_light_clip(light_dir_world)
-	render_shadow_map(shadow_fb, model, model_transform, world_to_light_clip)
+	// only the model casts shadows: nothing is under the plane for it to shade, and the shadow map's box
+	// would have to stretch over the whole plane, so the model's shadows would get blockier
+	shadow_casters := []Shadow_Caster{{mesh = model, transform = model_transform}}
+	// nothing moves, so the shadow map is rendered once
+	world_to_light_clip := compute_world_to_light_clip(light_dir_world, shadow_casters)
+	render_shadow_map(shadow_fb, shadow_casters, world_to_light_clip)
 
 	model_uniforms := Shader_Uniforms {
 		transform               = model_transform,
