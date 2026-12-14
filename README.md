@@ -41,9 +41,6 @@ Run it from the repository root, so the `assets/` paths resolve:
 ./build/tinyrenderer        # build\tinyrenderer.exe on Windows
 ```
 
-TGA textures are git-ignored. Put the `diablo3_pose_*.tga` maps from the
-[original tutorial's repository](https://github.com/ssloy/tinyrenderer) into `assets/`.
-
 ## Controls
 
 - Left mouse drag: orbit around the model
