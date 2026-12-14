@@ -4,20 +4,19 @@ import "core:strconv"
 import "core:strings"
 
 /*
-Parses the next `N` whitespace-separated floats from a string.
+Parses whitespace-separated floats from a string until `out` is full.
 
 Inputs:
 - str: The string to read from, advanced past the parsed tokens
-- N: The number of floats to parse
+- out: Where to write the parsed values; its length is how many floats to parse
 
 Returns:
-- out: The parsed values
-- ok: `false` if there were fewer than `N` tokens or a token was not a valid float
+- ok: `false` if there were fewer than `len(out)` tokens or a token was not a valid float
 */
-parse_floats :: proc(str: ^string, $N: int) -> (out: [N]f32, ok: bool) {
-	for i in 0 ..< N {
+parse_floats :: proc(str: ^string, out: []f32) -> (ok: bool) {
+	for &value in out {
 		token := strings.fields_iterator(str) or_return
-		out[i] = strconv.parse_f32(token) or_return
+		value = strconv.parse_f32(token) or_return
 	}
-	return out, true
+	return true
 }

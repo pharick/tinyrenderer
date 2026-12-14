@@ -208,16 +208,16 @@ parse_line :: proc(
 
 	switch keyword {
 	case "v":
-		v, ok := parsing.parse_floats(&rest, 3)
-		if !ok do return Parse_Error{line = line_idx, kind = .Invalid_V}
+		v: [3]f32
+		if !parsing.parse_floats(&rest, v[:]) do return Parse_Error{line = line_idx, kind = .Invalid_V}
 		append(&tmp_data.positions, v)
 	case "vt":
-		v, ok := parsing.parse_floats(&rest, 2)
-		if !ok do return Parse_Error{line = line_idx, kind = .Invalid_VT}
+		v: [2]f32
+		if !parsing.parse_floats(&rest, v[:]) do return Parse_Error{line = line_idx, kind = .Invalid_VT}
 		append(&tmp_data.uvs, v)
 	case "vn":
-		v, ok := parsing.parse_floats(&rest, 3)
-		if !ok do return Parse_Error{line = line_idx, kind = .Invalid_VN}
+		v: [3]f32
+		if !parsing.parse_floats(&rest, v[:]) do return Parse_Error{line = line_idx, kind = .Invalid_VN}
 		append(&tmp_data.normals, v)
 	case "f":
 		return parse_face(&rest, line_idx, tmp_data, mesh, loc, temp_allocator)
